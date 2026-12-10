@@ -1,9 +1,12 @@
 #ifndef THREADPOOL
 #define THREADPOOL
 
-#include <pthread.h>
+#include <thread>
 #include <queue>
 #include <vector>
+#include <functional>
+#include <mutex>
+#include <condition_variable>
 
 enum SYS_ERROR_CODE {
     SUCCESS = 0,
@@ -12,6 +15,8 @@ enum SYS_ERROR_CODE {
     THREADPOOL_QUEUE_FULL = -3,
     THREADPOOL_SHUTDOWN = -4,
     THREADPOOL_THREAD_FALURE = -5,
+    THREADPOOL_ALREADY_STARTED = -6,
+    THREADPOOL_NOT_STARTED = -7,
     THREADPOOL_GRACEFUL = 1,
 };
 
@@ -30,32 +35,29 @@ typedef enum {
 class ThreadPool {
 private:
     struct threadpool_task_t {
-        void (*function)(void *);
+        std::function<void(void*)> function;
         void *args;
     };
 
-    pthread_mutex_t lock;                       // 锁
-    pthread_cond_t notify;                      // 条件变量
-    std::vector<pthread_t> threads;             // 工作线程数组
+    std::mutex mutex;                           // 锁
+    std::condition_variable notify;             // 条件变量
+    std::vector<std::thread> threads;           // 工作线程数组
     std::queue<threadpool_task_t> tasks;        // 任务队列
+
     int thread_count;                           // 创建线程数
     int queue_size;                             // 任务队列长度
     int started_thread;                         // 存活线程数
     int task_count;                             // 任务数量
     int shutdown;                               // 是否关闭
 
+    void DoWork();
+
     ThreadPool()
-    : thread_count(0), queue_size(0), task_count(0), shutdown(0), started_thread(0)
-    {
-        pthread_mutex_init(&lock, nullptr);
-        pthread_cond_init(&notify, nullptr);
-    }
+    : thread_count(0), queue_size(0), started_thread(0), task_count(0), shutdown(0) {}
 
     ~ThreadPool()
     {
         DestoryThreadPool(immediate_shutdown);
-        pthread_mutex_destroy(&lock);
-        pthread_cond_destroy(&notify);
     }
 
     ThreadPool(const ThreadPool&) = delete;
@@ -69,10 +71,9 @@ public:
     }
 
     int SetThreadPool(int thread_count, int queue_size);
-    int AddTaskToQueue(void (*function)(void *), void *args);
+    int AddTaskToQueue(std::function<void(void*)>, void *args);
     int DestoryThreadPool(int flags);
     int FreeThreadPool();
-    static void* DoWork(void *args);
 
 };
 

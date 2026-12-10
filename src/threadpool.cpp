@@ -10,22 +10,26 @@ int ThreadPool::SetThreadPool(int thread_count, int queue_size)
         return THREADPOOL_INVALID;
     }
     
+    std::lock_guard<std::mutex> lock(mutex);
     // 设定数组和队列大小
-    ThreadPool& pool = ThreadPool::GetThreadPool();
-    pool.queue_size = queue_size;
-    pool.threads.reserve(thread_count);
+    if (shutdown != 0)
+    {
+        return THREADPOOL_SHUTDOWN;
+    }
+
+    if (this->thread_count != 0)
+    {
+        return THREADPOOL_ALREADY_STARTED;
+    }
+
+    this->queue_size = queue_size;
+    threads.reserve(thread_count);
 
     // 创建线程，工作函数为DoWork
     for (int i = 0; i < thread_count; i++) {
-        pthread_t tid;
-        int ret = pthread_create(&tid, nullptr, DoWork, nullptr);
-        if (ret != 0) {
-            return THREADPOOL_THREAD_FALURE;
-        }
-
-        pool.threads.push_back(tid);
-        pool.thread_count++;
-        pool.started_thread++;
+        threads.emplace_back(std::thread(&ThreadPool::DoWork, this));
+        this->thread_count++;
+        started_thread++;
     }
 
     return SUCCESS;
@@ -36,92 +40,76 @@ int ThreadPool::SetThreadPool(int thread_count, int queue_size)
     如果线程池关闭则退出循环并退出线程
     直接退出无条件break，优雅退出保证任务队列执行完毕
 */
-void* ThreadPool::DoWork(void *args)
+void ThreadPool::DoWork()
 {
-    ThreadPool& pool = ThreadPool::GetThreadPool();
     threadpool_task_t task;
 
     while (true) {
-        pthread_mutex_lock(&pool.lock);
+        {
+            std::unique_lock<std::mutex> lock(mutex);
 
-        while (pool.task_count == 0 && !pool.shutdown) {
-            pthread_cond_wait(&pool.notify, &pool.lock);
+            notify.wait(lock, [this](){
+                return !tasks.empty() || shutdown;
+            });
+
+            if (shutdown == immediate_shutdown || (shutdown == graceful_shutdown && task_count == 0)) {
+                started_thread--;
+                return;
+            }
+
+            task.function = tasks.front().function;
+            task.args = tasks.front().args;
+
+            tasks.pop();
+            task_count--;
         }
-
-        if (pool.shutdown == immediate_shutdown || (pool.shutdown == graceful_shutdown && pool.task_count == 0)) {
-            break;
-        }
-
-        task.function = pool.tasks.front().function;
-        task.args = pool.tasks.front().args;
-
-        pool.tasks.pop();
-        pool.task_count--;
-
-        pthread_mutex_unlock(&pool.lock);
 
         task.function(task.args);
     }
-
-    pool.started_thread--;
-
-    pthread_mutex_unlock(&pool.lock);
-    pthread_exit(nullptr);
-
-    return nullptr;
-
 }
 
 /*
     向任务队列中添加任务
 */
-int ThreadPool::AddTaskToQueue(void (*function)(void *), void *args)
+int ThreadPool::AddTaskToQueue(std::function<void(void*)> function, void *args)
 {
-    int ret = SUCCESS;
-
-    ThreadPool& pool = ThreadPool::GetThreadPool();
-
-    // 先获取锁
-    if (pthread_mutex_lock(&pool.lock) != 0) {
-        return THREADPOOL_LOCK_FAILURE;
+    if (!function)
+    {
+        return THREADPOOL_INVALID;
     }
 
-    do {
+    // 先获取锁
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+
         // 任务队列满
-        if (pool.task_count >= pool.queue_size) {
-            ret = THREADPOOL_QUEUE_FULL;
-            break;
+        if (task_count >= queue_size) {
+            return THREADPOOL_QUEUE_FULL;           
         }
 
         // 线程池已关闭
-        if (pool.shutdown) {
-            ret = THREADPOOL_SHUTDOWN;
-            break;
+        if (shutdown) {
+            return THREADPOOL_SHUTDOWN;
+        }
+
+        // 未启动
+        if (thread_count == 0)
+        {
+            return THREADPOOL_NOT_STARTED;
         }
 
         // 添加任务到队列
         threadpool_task_t task;
         task.function = function;
         task.args = args;
-        pool.tasks.push(task);
-        pool.task_count++;
+        tasks.push(task);
+        task_count++;
 
         // 条件变量唤醒
-        if (pthread_cond_signal(&pool.notify) != 0) {
-            // 唤醒失败
-            ret = THREADPOOL_INVALID;
-            break;
-        }
-
-    } while (0);
-
-    // 释放锁
-    if (pthread_mutex_unlock(&pool.lock) != 0) {
-        ret = THREADPOOL_LOCK_FAILURE;
+        notify.notify_one();
     }
 
-    return ret;
-
+    return SUCCESS;
 }
 
 /*
@@ -130,41 +118,37 @@ int ThreadPool::AddTaskToQueue(void (*function)(void *), void *args)
 */
 int ThreadPool::DestoryThreadPool(int flags)
 {
-    int ret = SUCCESS;
-
-    ThreadPool& pool = ThreadPool::GetThreadPool();
+    if (flags != immediate_shutdown && flags != graceful_shutdown)
+    {
+        return THREADPOOL_INVALID;
+    }
 
     // 获取锁
-    if (pthread_mutex_lock(&pool.lock) != 0) {
-        ret = THREADPOOL_LOCK_FAILURE;
-        return ret;
-    }
+    std::unique_lock<std::mutex> lock(mutex);
 
     do {
         // 设置关闭状态，重复关闭报错
-        if (pool.shutdown) {
-            ret = THREADPOOL_SHUTDOWN;
-            pthread_mutex_unlock(&pool.lock);
-            break;
+        if (shutdown) {
+            return THREADPOOL_SHUTDOWN;
         }
-        pool.shutdown = flags;
+
+        if (thread_count == 0)
+        {
+            return THREADPOOL_NOT_STARTED;
+        }
+
+        shutdown = flags;
 
         // 唤醒所有线程
-        ret = pthread_cond_broadcast(&pool.notify);
-        ret = pthread_mutex_unlock(&pool.lock);
-        if (ret != 0) {
-            ret = THREADPOOL_LOCK_FAILURE;
-            break;
-        }
+        lock.unlock();
+        notify.notify_all();
 
         // 回收线程
-        for (int i = 0; i < pool.thread_count; i++) {
-            if (pthread_join(pool.threads[i], nullptr) != 0) {
-                ret = THREADPOOL_THREAD_FALURE;
-            }
+        for (auto& t: threads) {
+            t.join();            
         }
 
     } while (0);
 
-    return ret;
+    return SUCCESS;
 }
