@@ -84,7 +84,7 @@ int SEpollInit()
 */
 int SEpollAdd(int epollfd, int fd, void* request, uint32_t events)
 {
-    struct epoll_event event;
+    epoll_event event;
     event.events = events;
     event.data.ptr = request;
 
@@ -102,7 +102,7 @@ int SEpollAdd(int epollfd, int fd, void* request, uint32_t events)
 */
 int SEpollMod(int epollfd, int fd, void *request, uint32_t events)
 {
-    struct epoll_event event;
+    epoll_event event;
     event.events = events;
     event.data.ptr = request;
 
@@ -120,7 +120,7 @@ int SEpollMod(int epollfd, int fd, void *request, uint32_t events)
 */
 int SEpollDel(int epollfd, int fd, void* request, uint32_t events)
 {
-    struct epoll_event event;
+    epoll_event event;
     event.events = events;
     event.data.ptr = request;
 
@@ -136,7 +136,7 @@ int SEpollDel(int epollfd, int fd, void* request, uint32_t events)
     启动epoll监听
     返回触发的事件的个数，events参数用于存放对应的事件内容
 */
-int SEpollWait(int epollfd, struct epoll_event *ready_events, int max_events /* = MAX_EPOLL_EVENTS */, int timeout /* = MAX_TIME_OUT */)
+int SEpollWait(int epollfd, epoll_event *ready_events, int max_events /* = MAX_EPOLL_EVENTS */, int timeout /* = MAX_TIME_OUT */)
 {
     int ret = epoll_wait(epollfd, ready_events, max_events, timeout);
     if (ret < 0) {

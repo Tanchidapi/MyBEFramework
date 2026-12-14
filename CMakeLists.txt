@@ -10,6 +10,7 @@ find_package(Threads REQUIRED)
 
 add_executable(version1_server
     src/main.cpp
+    src/servertemp.cpp
     src/sepoll.cpp
     src/threadpool.cpp
     src/util.cpp

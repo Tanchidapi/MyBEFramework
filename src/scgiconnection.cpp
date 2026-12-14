@@ -40,6 +40,11 @@ void ScgiConnection::HandleTask(void *arg)
     return;
 }
 
+bool ScgiConnection::Process()
+{
+    return HandleRead();
+}
+
 bool ScgiConnection::HandleRead()
 {
     char buffer[4096];
@@ -60,7 +65,10 @@ bool ScgiConnection::HandleRead()
         {
             if (errno == EAGAIN || errno == EWOULDBLOCK)
             {
-                return Rearm();
+                // 改用servertemp来接管连接的调度，此处不再二次mod fd，防止竞态
+                // return Rearm();
+
+                return true;
             }
 
             return false;

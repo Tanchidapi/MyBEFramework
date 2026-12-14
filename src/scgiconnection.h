@@ -16,6 +16,7 @@ public:
     ScgiConnection& operator=(const ScgiConnection& other) = delete;
 
     static void HandleTask(void* arg);
+    bool Process();
 
 private:
     bool HandleRead();
